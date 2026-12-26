@@ -62,6 +62,7 @@ jobs:
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             LLVM=1 \
             LLVM_IAS=1 \
+            KCFLAGS="-Wno-error=implicit-enum-enum-cast" \
             vendor/atoll-sec-perf_defconfig \
             vendor/samsung/a52q.config \
             all
