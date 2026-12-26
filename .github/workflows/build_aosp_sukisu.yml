@@ -49,9 +49,19 @@ jobs:
       - name: Compile kernel
         run: |
           export ARCH=arm64
+          export SUBARCH=arm64
           export PATH="$PWD/llvm-aosp/bin:$PATH"
           mkdir -p out
-          make -j"$(nproc)" ARCH=arm64 O="$PWD/out" LLVM=1 \
+          make -j"$(nproc)" \
+            ARCH=arm64 \
+            SUBARCH=arm64 \
+            O="$PWD/out" \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            LLVM=1 \
+            LLVM_IAS=1 \
             vendor/atoll-sec-perf_defconfig \
             vendor/samsung/a52q.config \
             all
