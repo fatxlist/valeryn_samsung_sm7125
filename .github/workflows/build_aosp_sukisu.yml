@@ -1,0 +1,114 @@
+name: Build Valeryn AOSP16 SukiSU-Nova (a52q)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout aosp/android16
+        uses: actions/checkout@v4
+        with:
+          ref: aosp/android16
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential cpio curl flex git \
+            libelf-dev libssl-dev python3 rsync unzip wget zip zstd
+
+      - name: Download prebuilt Google clang
+        run: |
+          wget -q -O llvm-aosp.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/clang-r596125.tar.gz"
+          mkdir -p llvm-aosp
+          tar -xzf llvm-aosp.tar.gz -C llvm-aosp
+          rm -f llvm-aosp.tar.gz
+
+      - name: Integrate SukiSU-Nova (builtin-new)
+        run: |
+          git clone --depth=1 -b builtin-new https://github.com/SukiSU-Nova/SukiSU-Nova KernelSU
+          ln -sf ../KernelSU/kernel drivers/kernelsu
+          grep -q 'kernelsu/' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          if ! grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig; then
+            python3 -c '
+          p = "drivers/Kconfig"
+          s = open(p).read()
+          idx = s.rfind("endmenu")
+          assert idx != -1, "endmenu not found"
+          s = s[:idx] + "source \"drivers/kernelsu/Kconfig\"\n\n" + s[idx:]
+          open(p, "w").write(s)
+          '
+          fi
+          printf '\nCONFIG_KSU=y\nCONFIG_KSU_TAMPER_SYSCALL_TABLE=y\nCONFIG_KSU_LSM_SECURITY_HOOKS=y\n' >> arch/arm64/configs/vendor/samsung/a52q.config
+          echo "=== KernelSU git rev ==="
+          git -C KernelSU log -1 --oneline
+
+      - name: Compile kernel
+        run: |
+          export ARCH=arm64
+          export PATH="$PWD/llvm-aosp/bin:$PATH"
+          mkdir -p out
+          make -j"$(nproc)" ARCH=arm64 O="$PWD/out" LLVM=1 \
+            vendor/atoll-sec-perf_defconfig \
+            vendor/samsung/a52q.config \
+            all
+          echo "=== Verify KSU config in out/.config ==="
+          grep -E '^CONFIG_KSU|^# CONFIG_KSU' out/.config || true
+          cat out/include/config/kernel.release
+
+      - name: Build dtbo.img
+        run: |
+          DTBO_FILES=$(find out/arch/arm64/boot/dts/samsung -name "atoll-sec-a52q-eur-overlay-*.dtbo")
+          test -n "$DTBO_FILES"
+          ./tools/mkdtimg create out/dtbo-a52q.img --page_size=4096 $DTBO_FILES
+
+      - name: Package AnyKernel3 flashable zip
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 AnyKernel3
+          rm -rf AnyKernel3/.git AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk AnyKernel3/README.md
+          cp out/arch/arm64/boot/Image AnyKernel3/Image
+          cp out/arch/arm64/boot/dts/qcom/atoll-ab-idp.dtb AnyKernel3/dtb
+          cp out/dtbo-a52q.img AnyKernel3/dtbo.img
+          cat > AnyKernel3/anykernel.sh << 'EOF'
+          ### AnyKernel3 Ramdisk Mod Script
+          properties() { '
+          kernel.string=Valeryn AOSP16 + SukiSU-Nova (builtin-new) for a52q
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=a52q
+          device.name2=SM-A525F
+          device.name3=a52qnsxx
+          supported.versions=15-17
+          supported.patchlevels=
+          '; }
+
+          block=/dev/block/bootdevice/by-name/boot;
+          is_slot_device=0;
+          ramdisk_compression=auto;
+          patch_vbmeta_flag=auto;
+
+          . tools/ak3-core.sh;
+
+          dump_boot;
+          write_boot;
+          EOF
+          sed -i 's/^          //' AnyKernel3/anykernel.sh
+          cd AnyKernel3
+          zip -r9 ../valeryn-a52q-aosp16-SukiSU-Nova.zip ./*
+          cd ..
+          ls -lh valeryn-a52q-aosp16-SukiSU-Nova.zip out/dtbo-a52q.img
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: valeryn-a52q-aosp16-sukisu-nova
+          path: |
+            valeryn-a52q-aosp16-SukiSU-Nova.zip
+            out/dtbo-a52q.img
+            out/include/config/kernel.release
